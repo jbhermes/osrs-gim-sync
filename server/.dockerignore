@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+data/
+.env
+
+# JSON is whitelisted: the Dockerfile's `COPY *.json ./` bakes in whatever JSON the build
+# can see, so a stray file dropped in server/ (an export, a backup of state.json) must not
+# ride along into the image. Add a line here for any new JSON the image really needs.
+*.json
+!item_ids.json
+!local_settings.json

@@ -1,0 +1,49 @@
+services:
+  gim-sync:
+    build: .
+    image: gim-sync:latest
+    container_name: gim-sync
+    restart: unless-stopped
+    ports:
+      - "${GIM_HOST_PORT:-8090}:8080"
+    environment:
+      # Read from .env (copy .env.example -> .env and change it).
+      GIM_API_KEY: "${GIM_API_KEY:?set GIM_API_KEY in .env (copy .env.example)}"
+      GIM_DATA_DIR: /data
+      # Optional, from .env. Unset or empty = set them on the admin's /users page.
+      GIM_GROUP_NAME: "${GIM_GROUP_NAME:-}"
+      GIM_ENROLL_CODE: "${GIM_ENROLL_CODE:-}"
+      # Behind a reverse proxy (Caddy, nginx, a tunnel): set GIM_TRUST_PROXY=1 in .env.
+      GIM_TRUST_PROXY: "${GIM_TRUST_PROXY:-}"
+      GIM_SECURE_COOKIE: "${GIM_SECURE_COOKIE:-auto}"
+      # 1 = show joke text for some activities on the overview ("fighting cow" -> "Moo-ving up").
+      GIM_ACTIVITY_OVERRIDES: "${GIM_ACTIVITY_OVERRIDES:-}"
+      # hub (default) or sideload: which install steps /setup shows members.
+      GIM_PLUGIN_INSTALL: "${GIM_PLUGIN_INSTALL:-}"
+      # Uncomment only on a trusted LAN:
+      # GIM_ALLOW_NO_KEY: "1"
+      # GIM_PUBLIC_DASHBOARD: "1"
+    volumes:
+      # Named volume by default; swap for a bind mount like ./data:/data
+      # if you would rather see the JSON files on the host.
+      - gim-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+    # Local dev only: `docker compose watch` copies edits into the running
+    # container and restarts it. Plain `up` ignores this block.
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./app.py
+          target: /app/app.py
+        - action: sync+restart
+          path: ./item_ids.json
+          target: /app/item_ids.json
+        - action: rebuild
+          path: ./Dockerfile
+
+volumes:
+  gim-data:
