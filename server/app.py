@@ -130,8 +130,8 @@ except Exception as _tz_error:  # unknown name or no tz database: say so, fall b
 def _tz_label():
     """The display zone's current abbreviation: EST in winter, EDT in summer."""
     return datetime.now(DISPLAY_TZ).strftime("%Z") or DISPLAY_TZ_NAME
-# Drop rates for the luck calculation, parsed from the wiki's {{DropsLine}}
-# templates and cached on the data volume. Long TTL: rates do not move often, and
+# Drop rates for the luck calculation, read from the wiki's Bucket store (what its
+# {{DropsLine}} templates record) and cached on the data volume. Long TTL: rates do not move often, and
 # a stale rate is still a real rate, unlike a guessed one.
 DROP_RATES_FILE = DATA_DIR / "drop_rates.json"
 DROP_RATE_TTL = 30 * 86400
@@ -3292,10 +3292,13 @@ def _item_ids_from_wiki(names, valid_ids, names_by_id=None):
         # the destination it resolved to. Without this the inert pendant silently vanished
         # from its page even though the log lists it.
         aliases = {}
+        fragments = {}
         for red in ((blob.get("query") or {}).get("redirects") or []):
             frm, to = red.get("from"), red.get("to")
             if frm and to:
                 aliases.setdefault(_norm_item(to), []).append(frm)
+                if red.get("tofragment"):
+                    fragments[_norm_item(frm)] = red["tofragment"]
         for page in ((blob.get("query") or {}).get("pages") or {}).values():
             title = page.get("title")
             if not title or page.get("missing") is not None:
@@ -3330,8 +3333,26 @@ def _item_ids_from_wiki(names, valid_ids, names_by_id=None):
                 chosen = candidates[-1]
             if chosen is None:
                 continue
+            # A redirect lands on a page that holds every version, so the id picked for the
+            # page title is not necessarily the one the redirect meant: "Sailors' amulet
+            # (inert)" redirects to "Sailors' amulet#Inert", and the title's own match is
+            # the charged amulet. Pick each asked name's version by its nameN, else by the
+            # versionN the redirect's section names.
+            versions = re.findall(r"\|\s*version(\d+)\s*=\s*([^\n|]+)", content)
             for one in [title] + aliases.get(_norm_item(title), []):
-                resolved[_norm_item(one)] = {"name": one, "id": chosen, "icon": None}
+                own = None
+                for slot, raw_id in ids_by_slot.items():
+                    if slot and _norm_item(names_by_slot.get(slot)) == _norm_item(one):
+                        own = int(raw_id)
+                        break
+                fragment = _norm_item(fragments.get(_norm_item(one)) or "")
+                if own is None and fragment:
+                    for slot, label in versions:
+                        if _norm_item(label) == fragment and slot in ids_by_slot:
+                            own = int(ids_by_slot[slot])
+                            break
+                resolved[_norm_item(one)] = {"name": one, "id": own if own is not None else chosen,
+                                             "icon": None}
     return resolved
 
 
@@ -3678,6 +3699,9 @@ def _queue_icons(payload):
 
 CLOG_STRUCTURE_FILE = DATA_DIR / "collection_log_structure.json"
 CLOG_STRUCTURE_TTL = 30 * 86400
+# Bumped when the way the layout resolves item ids changes, so a cached layout built by
+# the older resolver is rebuilt (in the background, still served meanwhile).
+CLOG_STRUCTURE_FORMAT = 2
 _clog_fetch_lock = threading.Lock()
 _clog_fetching = {"running": False}
 
@@ -3849,7 +3873,8 @@ def _clog_fetch_structure():
     if structure:
         try:
             CLOG_STRUCTURE_FILE.write_text(json.dumps(
-                {"fetched": time.time(), "categories": structure}))
+                {"fetched": time.time(), "categories": structure,
+                 "v": CLOG_STRUCTURE_FORMAT}))
             print("collection log structure cached: {} categories, {} pages, {} items".format(
                 len(structure), sum(len(g) for g in structure.values()),
                 sum(len(g["items"]) for c in structure.values() for g in c.values())),
@@ -3867,7 +3892,7 @@ def _clog_structure():
             cache = json.loads(CLOG_STRUCTURE_FILE.read_text())
     except (OSError, ValueError):
         pass
-    if cache.get("categories") and \
+    if cache.get("categories") and cache.get("v") == CLOG_STRUCTURE_FORMAT and \
             time.time() - float(cache.get("fetched") or 0) < CLOG_STRUCTURE_TTL:
         return cache["categories"]
     with _clog_fetch_lock:
@@ -4281,62 +4306,245 @@ def _parse_rarity(rarity):
     return (numerator, denominator)
 
 
-def _dropsline_rates(page_name):
-    """{item name: (numerator, denominator)} from a page's {{DropsLine}} calls.
+# Where the wiki keeps the loot for a source the loot tracker (or a collection-log page)
+# names after the activity rather than the thing that drops it. Raids and minigames roll
+# their loot from a chest page; "#Version" picks one row set where a chest has several.
+# Keys are compared normalised (_norm_item), so casing and punctuation do not matter.
+DROP_SOURCE_PAGES = {
+    "Chambers of Xeric": "Ancient chest#Normal Mode",
+    "Chambers of Xeric Challenge Mode": "Ancient chest#Challenge Mode",
+    "Theatre of Blood": "Monumental chest#Normal Mode",
+    "Theatre of Blood Hard Mode": "Monumental chest#Hard Mode",
+    "Theatre of Blood Entry Mode": "Monumental chest",
+    "Tombs of Amascut": "Chest (Tombs of Amascut)",
+    "Tombs of Amascut Expert Mode": "Chest (Tombs of Amascut)",
+    "Tombs of Amascut Entry Mode": "Chest (Tombs of Amascut)",
+    "Barrows": "Chest (Barrows)",
+    "Barrows Chests": "Chest (Barrows)",
+    "Wintertodt": "Reward Cart",
+    "Supply crate": "Reward Cart",
+    "Tempoross": "Reward pool",
+    "The Gauntlet": "Reward Chest (The Gauntlet)#Regular",
+    "Gauntlet": "Reward Chest (The Gauntlet)#Regular",
+    "Corrupted Gauntlet": "Reward Chest (The Gauntlet)#Corrupted",
+    "The Corrupted Gauntlet": "Reward Chest (The Gauntlet)#Corrupted",
+    "Fortis Colosseum": "Rewards Chest (Fortis Colosseum)",
+    "Guardians of the Rift": "Rewards Guardian",
+    "The Great Guardian": "Rewards Guardian",
+    "Soul Wars": "Spoils of War",
+    "Spoils of war": "Spoils of War",
+    "Hallowed Sepulchre": "Grand Hallowed Coffin",
+    "Volcanic Mine": "Ore pack (Volcanic Mine)",
+}
 
-    Raw wikitext rather than rendered HTML: the template fields are stable, and
-    a stray table cell cannot be mistaken for a rate. Returns {} when the page
-    has none (or the wiki is unreachable) so callers degrade to "rate unknown".
+
+# Loot tracker records that repeat another record's loot rather than adding to it. RuneLite
+# files a Guardians of the Rift reward that lands on the floor (a full inventory) under the
+# event AND as an NPC drop of "The Great Guardian", so the same dye shows up twice. Folded
+# into the record named on the right; listed by name on purpose, because records that only
+# share a chest page (Theatre of Blood normal and hard mode) are genuinely separate.
+LOOT_SOURCE_DUPLICATES = {
+    "The Great Guardian": "Guardians of the Rift",
+}
+
+
+def _fold_duplicate_loot(records):
+    """The records with each known duplicate folded into its main record.
+
+    Folding takes the larger kill count and the larger quantity of each item, never the
+    sum: the main record already counts everything, so summing would count it twice.
     """
-    url = ("https://oldschool.runescape.wiki/api.php?action=parse&prop=wikitext"
-           "&format=json&formatversion=2&page=" + quote(page_name.replace(" ", "_")))
-    try:
-        with urlopen(urllib.request.Request(url, headers={"User-Agent": HTTP_UA}),
-                     timeout=25) as resp:
-            blob = json.loads(resp.read().decode("utf-8"))
-        text = (blob.get("parse") or {}).get("wikitext") or ""
-    except Exception as exc:
-        print("drop rate fetch failed for %s (%s)" % (page_name, exc.__class__.__name__),
-              flush=True)
-        return {}
-
-    rates = {}
-    cursor = 0
-    while True:
-        start = text.find("{{DropsLine", cursor)
-        if start < 0:
-            break
-        end = text.find("}}", start)
-        if end < 0:
-            break
-        chunk = text[start:end]
-        cursor = end + 2
-        fields = {}
-        for part in chunk.split("|")[1:]:
-            if "=" in part:
-                key, _, value = part.partition("=")
-                fields[key.strip().lower()] = value.strip()
-        name, rarity = fields.get("name"), fields.get("rarity")
-        if not name or not rarity:
+    targets = {_norm_item(dup): main for dup, main in LOOT_SOURCE_DUPLICATES.items()}
+    merged, order = {}, []
+    for record in records:
+        if not isinstance(record, dict):
             continue
-        parsed = _parse_rarity(rarity)
+        name = record.get("npc_name") or "unknown"
+        main = targets.get(_norm_item(name), name)
+        key = _norm_item(main)
+        if key not in merged:
+            merged[key] = dict(record, npc_name=main,
+                               items=[dict(i) for i in (record.get("items") or [])
+                                      if isinstance(i, dict)])
+            order.append(key)
+            continue
+        into = merged[key]
+        try:
+            into["kill_count"] = max(int(into.get("kill_count") or 0),
+                                     int(record.get("kill_count") or 0))
+        except (TypeError, ValueError):
+            pass
+        by_id = {i.get("item_id"): i for i in into["items"]}
+        for item in record.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            have = by_id.get(item.get("item_id"))
+            if have is None:
+                have = dict(item)
+                into["items"].append(have)
+                by_id[item.get("item_id")] = have
+            try:
+                have["quantity"] = max(int(have.get("quantity") or 0), int(item.get("quantity") or 0))
+            except (TypeError, ValueError):
+                pass
+    return [merged[k] for k in order]
+
+
+def _drop_source_page(source):
+    """(wiki page, version or '') holding the drop table for a loot source."""
+    wanted = _norm_item(source)
+    for name, page in DROP_SOURCE_PAGES.items():
+        if _norm_item(name) == wanted:
+            source = page
+            break
+    else:
+        # "Clue Scroll (Elite)" in the loot tracker, "Elite Treasure Trails" in the log.
+        tier = re.match(r"^\s*(?:clue scroll \((\w+)\)|(\w+) treasure trails)\s*$", source, re.I)
+        if tier:
+            source = "Reward casket (%s)" % (tier.group(1) or tier.group(2)).lower()
+    page, _, version = source.partition("#")
+    return page.strip(), version.strip()
+
+
+def _wiki_api(params):
+    url = "https://oldschool.runescape.wiki/api.php?" + urllib.parse.urlencode(params)
+    with urlopen(urllib.request.Request(url, headers={"User-Agent": HTTP_UA}),
+                 timeout=25) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _bucket_drops(page):
+    """Every dropsline row the wiki stores for one page, as parsed drop_json dicts."""
+    query = ("bucket('dropsline').select('item_name','drop_json')"
+             ".where('page_name',%s).limit(2000).run()" % json.dumps(page))
+    blob = _wiki_api({"action": "bucket", "format": "json", "query": query})
+    if "error" in blob:
+        raise ValueError(str(blob["error"])[:80])
+    rows = []
+    for row in blob.get("bucket") or []:
+        try:
+            drop = json.loads(row.get("drop_json") or "{}")
+        except ValueError:
+            continue
+        if isinstance(drop, dict):
+            drop.setdefault("Dropped item", row.get("item_name") or "")
+            rows.append(drop)
+    return rows
+
+
+def _redirect_target(page):
+    """The page a title redirects to, or None when it is not a redirect."""
+    blob = _wiki_api({"action": "query", "format": "json", "formatversion": "2",
+                      "redirects": "1", "titles": page})
+    for hop in (blob.get("query") or {}).get("redirects") or []:
+        if hop.get("to"):
+            return hop["to"]
+    return None
+
+
+def _dropsline_rates(source):
+    """{item name: [numerator, denominator, qty low, qty high]} for a loot source.
+
+    The quantity range is how many of the item one drop gives (Burnt pages come 7-29 at a
+    time), so a stacked total can be turned back into a number of drops.
+
+    Read from the wiki's Bucket store (what {{DropsLine}} records when a page renders),
+    not from raw wikitext: many pages work their rates out in place
+    (rarity=1/{{#expr:180/(...)}}, every Alchemical Hydra unique), which only the
+    rendered value carries. Returns {} when the page has no numeric rates, and None when
+    the wiki could not be asked, so a hiccup is retried instead of cached as "no rates".
+    """
+    page, version = _drop_source_page(source)
+    try:
+        rows = _bucket_drops(page)
+        if not rows:
+            target = _redirect_target(page)
+            if target and target != page:
+                page, _, anchor = target.partition("#")
+                rows = _bucket_drops(page)
+                version = version or anchor
+    except Exception as exc:
+        print("drop rate fetch failed for %s (%s)" % (source, exc.__class__.__name__),
+              flush=True)
+        return None
+
+    def rows_for(wanted):
+        return [r for r in rows
+                if str(r.get("Dropped from") or "").partition("#")[2].lower() == wanted.lower()]
+
+    # A chest with versions (regular/corrupted Gauntlet) lists each item once per version:
+    # take the version asked for first, then anything else for items it does not list.
+    ordered = (rows_for(version) + rows) if version else rows
+    rates = {}
+    for drop in ordered:
+        name = str(drop.get("Dropped item") or "").strip()
+        if not name or name in rates:
+            continue
+        parsed = _parse_rarity(str(drop.get("Rarity") or ""))
         if parsed:
-            rates[name] = parsed
+            rates[name] = [parsed[0], parsed[1]] + _drop_quantity(drop)
     return rates
 
 
+def _drop_quantity(drop):
+    """[low, high] items per drop from a dropsline row; [1, 1] when it says nothing usable."""
+    try:
+        low = int(drop.get("Quantity Low") or 0)
+        high = int(drop.get("Quantity High") or 0)
+    except (TypeError, ValueError):
+        return [1, 1]
+    if low <= 0 or high < low:
+        return [1, 1]
+    return [low, high]
+
+
+def _drops_from_quantity(qty, rate):
+    """(estimated number of drops, items per drop on average) for a stacked total.
+
+    The loot tracker keeps only the total, so 61 Burnt pages are one number, not three
+    drops of 7-29. Dividing by the average stack size recovers the count the drop rate is
+    about; judging the raw total would call every stackable absurdly lucky.
+    """
+    low, high = (rate[2], rate[3]) if len(rate) >= 4 else (1, 1)
+    per_drop = (low + high) / 2.0
+    if per_drop <= 1 or qty <= 0:
+        return qty, 1.0
+    return max(1, int(round(qty / per_drop))), per_drop
+
+
+# Bumped when the way rates are read changes, so entries cached by an older reader are
+# fetched again instead of being trusted for the rest of their TTL.
+DROP_RATE_FORMAT = 3
+DROP_RATE_RETRY = 3600  # a failed fetch is asked again after an hour, not after 30 days
+
+
 def _drop_rate_lookup(monster):
-    """Cached drop rates for one monster; fetched at most once per TTL."""
+    """Cached drop rates for one monster; fetched at most once per TTL.
+
+    Cached under the page it resolves to (DROP_SOURCE_PAGES), not the name asked for, so
+    an alias added later takes effect at once instead of after the old empty entry expires,
+    and two names for one chest share one fetch.
+    """
+    page, version = _drop_source_page(monster)
+    key = page + ("#" + version if version else "")
     with _drop_rates_lock:
         cache = _load_drop_rates()
         now = time.time()
-        entry = cache.get(monster)
-        if isinstance(entry, dict) and now - float(entry.get("fetched") or 0) < DROP_RATE_TTL:
-            return entry.get("rates") or {}
+        entry = cache.get(key)
+        if isinstance(entry, dict) and entry.get("v") == DROP_RATE_FORMAT:
+            ttl = DROP_RATE_RETRY if entry.get("failed") else DROP_RATE_TTL
+            if now - float(entry.get("fetched") or 0) < ttl:
+                return entry.get("rates") or {}
         rates = _dropsline_rates(monster)
-        cache[monster] = {"fetched": now, "rates": rates}
+        if rates is None:
+            # Keep what an earlier fetch found rather than blanking it on a hiccup.
+            old = entry.get("rates") if isinstance(entry, dict) else None
+            cache[key] = {"fetched": now, "rates": old or {}, "failed": True,
+                              "v": DROP_RATE_FORMAT}
+        else:
+            cache[key] = {"fetched": now, "rates": rates, "v": DROP_RATE_FORMAT}
         _save_drop_rates(cache)
-        return rates
+        return cache[key]["rates"]
 
 
 def _poisson_at_most(observed, expected):
@@ -4383,11 +4591,12 @@ def _luck_verdict(observed, expected):
 def _loot_section(state):
     """Drops per member, with luck against the wiki's drop rate where known.
 
-    Luck is judged ONLY for items that are in the player's collection log. A drop-rate
-    comparison means something for a unique and nothing for a stack of seeds, and the
-    collection log is the game's own definition of which is which. A player with no log
-    on file keeps the previous behaviour (everything judged) so the section never goes
-    silently blank, and the caption says which mode it is in.
+    Luck is judged ONLY for collection-log items. A drop-rate comparison means something
+    for a unique and nothing for a stack of willow logs, and the collection log is the
+    game's own definition of which is which. The list is every item on every log page
+    (from the wiki's layout), so it works for a member who has never uploaded their log;
+    their own log is added on top in case the layout is missing a newer item. Only when
+    neither is available is everything judged, and the caption says so.
     """
     recs = _per_member_records(state, "loot")
     log_ids = {}
@@ -4419,8 +4628,11 @@ def _loot_section(state):
             for item_name, item_id in entry["items"]:
                 if item_id:
                     display.setdefault(item_id, item_name)
+    clog_items = set(display)
     parts = [head + '<div class="dim">expected = kills &times; the drop rate; '
              "p = the chance of seeing this few drops or fewer (near 50% is par). "
+             "A stacked drop (Burnt pages, Abyssal pearls) is counted as drops, not items: "
+             "the total divided by the wiki's usual stack size. "
              "Rates come from the wiki and are cached on the data volume. "
              "<b>Only collection-log items are judged</b> &mdash; a drop rate means something "
              "for a unique and nothing for a stack of seeds. "
@@ -4430,7 +4642,8 @@ def _loot_section(state):
         records = payload.get("loot_records") or payload.get("records") or []
         if not isinstance(records, list):
             records = []
-        logged = log_ids.get(player) or set()
+        records = _fold_duplicate_loot(records)
+        logged = clog_items | (log_ids.get(player) or set())
         rows = []
         for record in records:
             if not isinstance(record, dict):
@@ -4475,17 +4688,21 @@ def _loot_section(state):
                                 rate = value
                                 break
                     if rate:
-                        numerator, denominator = rate
-                        expected = kills * (numerator / denominator)
-                        verdict = _luck_verdict(qty, expected)
+                        expected = kills * (rate[0] / rate[1])
+                        drops, per_drop = _drops_from_quantity(qty, rate)
+                        verdict = _luck_verdict(drops, expected)
+                        if per_drop > 1:
+                            verdict = "about %d drop%s of ~%g; %s" % (
+                                drops, "" if drops == 1 else "s", round(per_drop, 1), verdict)
                     else:
                         verdict = "rate not on the wiki page"
                 rows.append("<tr><td>%s</td><td>%s x%d</td><td>%d</td><td>%s</td></tr>"
                             % (_esc(npc), _esc(item_name), qty, kills, _esc(verdict)))
         note = ("" if logged else
-                '<div class="dim">no collection log on file for %s yet, so every drop is '
-                "judged &mdash; open the collection log in game and click GIM Sync, and this will narrow to "
-                "log items only.</div>" % _esc(player))
+                '<div class="dim">the collection-log layout has not downloaded yet and there is '
+                "no log on file for %s, so every drop is judged &mdash; open the collection log "
+                "in game and click GIM Sync, and this will narrow to log items only.</div>"
+                % _esc(player))
         parts.append(_member_head(player, rec, "%d boss(es)" % len(records))
                      + note
                      + ('<table><thead><tr><th>Boss</th><th>Drop</th><th>Kills so far</th>'
@@ -4904,7 +5121,7 @@ def _pet_hunt_section(state, only_player=None):
                     break
             chance = None
             if rate:
-                numerator, denominator = rate
+                numerator, denominator = rate[0], rate[1]
                 chance = 1.0 - (1.0 - numerator / denominator) ** kills
             rows.append((chance if chance is not None else -1, player, page, kills, name, item_id, rate))
     if not rows:

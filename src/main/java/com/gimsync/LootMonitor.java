@@ -17,7 +17,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -99,6 +102,13 @@ public class LootMonitor
 	private final NotableLootFlusher notableFlusher;
 	/** MD5 hash of the last successfully synced loot data, used to skip redundant syncs. */
 	private String lastSyncHash;
+
+	/**
+	 * Set by {@link #forceSync()}: the next sync sends even if the records match the hash
+	 * saved in the profile config. Clearing {@code lastSyncHash} alone was not enough,
+	 * because syncLoot reloads the saved hash whenever the in-memory one is null.
+	 */
+	private volatile boolean forceNext;
 
 	@Inject
 	public LootMonitor(
@@ -201,6 +211,7 @@ public class LootMonitor
 		executorService.execute(() ->
 		{
 			lastSyncHash = null;
+			forceNext = true;
 			syncLoot();
 		});
 	}
@@ -499,22 +510,27 @@ public class LootMonitor
 			return;
 		}
 
-		List<LootSyncPayload.LootRecord> lootRecords = readLootTrackerData();
+		List<LootSyncPayload.LootRecord> lootRecords = canonicalized(readLootTrackerData());
 		if (lootRecords.isEmpty())
 		{
 			log.debug("No loot tracker data to sync");
 			return;
 		}
 
-		String currentHash = computeLootHash(lootRecords);
+		// The server is part of the hash: the saved hash lives in the character's profile
+		// config, so without it a client pointed at a new (or restored) server would think
+		// that server already had these records and never send them.
+		String currentHash = computeLootHash(lootRecords) + "@" + config.apiBaseUrl().trim();
+		boolean forced = forceNext;
+		forceNext = false;
 
 		// Lazily load persisted hash on first sync after start/restart
-		if (lastSyncHash == null)
+		if (lastSyncHash == null && !forced)
 		{
 			lastSyncHash = configManager.getRSProfileConfiguration("gimsync", LAST_SYNC_HASH_KEY);
 		}
 
-		if (currentHash.equals(lastSyncHash))
+		if (!forced && currentHash.equals(lastSyncHash))
 		{
 			log.debug("Loot data unchanged, skipping sync ({} records)", lootRecords.size());
 			return;
@@ -630,8 +646,9 @@ public class LootMonitor
 	/**
 	 * Parses a serialized ConfigLoot JSON object into our LootRecord format.
 	 * This runs on the executor thread so it avoids client-thread-only APIs
-	 * (no NPC lookups, no ItemManager calls). The loot tracker already stores
-	 * canonical item IDs and the NPC name is used by the backend for matching.
+	 * (no NPC lookups, no ItemManager calls). The NPC name is used by the backend
+	 * for matching. Item ids are stored as dropped, noted ones included (Wintertodt's
+	 * noted logs and herbs, for one): {@link #canonicalized} unnotes them afterwards.
 	 */
 	private LootSyncPayload.LootRecord parseConfigLootJson(String json)
 	{
@@ -740,6 +757,100 @@ public class LootMonitor
 	{
 		WorldView wv = client.getTopLevelWorldView();
 		return wv == null ? Collections.emptyList() : wv.npcs();
+	}
+
+	/**
+	 * The records with noted item ids replaced by the unnoted item. The server's item
+	 * names only cover unnoted ids, so a noted drop otherwise renders as "Unknown item"
+	 * and can never match a drop rate. ItemManager must be asked on the client thread;
+	 * if that does not answer in time the records go up unchanged rather than not at all.
+	 */
+	private List<LootSyncPayload.LootRecord> canonicalized(List<LootSyncPayload.LootRecord> records)
+	{
+		if (records.isEmpty())
+		{
+			return records;
+		}
+		Set<Integer> ids = new TreeSet<>();
+		for (LootSyncPayload.LootRecord record : records)
+		{
+			for (LootSyncPayload.LootItem item : record.getItems())
+			{
+				ids.add(item.getItemId());
+			}
+		}
+		Map<Integer, Integer> unnoted;
+		if (client.isClientThread())
+		{
+			unnoted = unnotedIds(ids);
+		}
+		else
+		{
+			CompletableFuture<Map<Integer, Integer>> lookup = new CompletableFuture<>();
+			clientThread.invoke(() ->
+			{
+				try
+				{
+					lookup.complete(unnotedIds(ids));
+				}
+				catch (RuntimeException e)
+				{
+					lookup.completeExceptionally(e);
+				}
+			});
+			try
+			{
+				unnoted = lookup.get(10, TimeUnit.SECONDS);
+			}
+			catch (Exception e)
+			{
+				log.debug("Could not unnote loot item ids, sending them as stored", e);
+				unnoted = Collections.emptyMap();
+			}
+		}
+		final Map<Integer, Integer> map = unnoted;
+		return canonicalizeRecords(records, id -> map.getOrDefault(id, id));
+	}
+
+	/** Noted id -> unnoted id, for the ids in the set that are noted. Client thread only. */
+	private Map<Integer, Integer> unnotedIds(Set<Integer> ids)
+	{
+		Map<Integer, Integer> out = new HashMap<>();
+		for (int id : ids)
+		{
+			int base = canonicalizeItemId(id);
+			if (base != id)
+			{
+				out.put(id, base);
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * Applies an id mapping to every record, adding up quantities where a noted and an
+	 * unnoted stack of the same item meet. Order is kept; records themselves are not merged.
+	 */
+	static List<LootSyncPayload.LootRecord> canonicalizeRecords(
+		List<LootSyncPayload.LootRecord> records, IntUnaryOperator canonical)
+	{
+		List<LootSyncPayload.LootRecord> out = new ArrayList<>(records.size());
+		for (LootSyncPayload.LootRecord record : records)
+		{
+			Map<Integer, Integer> merged = new LinkedHashMap<>();
+			for (LootSyncPayload.LootItem item : record.getItems())
+			{
+				merged.merge(canonical.applyAsInt(item.getItemId()), item.getQuantity(), Integer::sum);
+			}
+			List<LootSyncPayload.LootItem> items = new ArrayList<>(merged.size());
+			for (Map.Entry<Integer, Integer> entry : merged.entrySet())
+			{
+				items.add(new LootSyncPayload.LootItem(entry.getKey(), entry.getValue()));
+			}
+			out.add(new LootSyncPayload.LootRecord(
+				record.getNpcId(), record.getNpcName(), record.getKillCount(), items));
+		}
+		return out;
 	}
 
 	/**
