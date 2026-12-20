@@ -32,8 +32,7 @@ import net.runelite.client.Notifier;
 @PluginDescriptor(
 	name = "GIM Sync",
 	description = "Shares your GIM bank, gear, location, skills, quests, loot and more with your group's own server",
-	tags = {"group ironman", "gim", "bank", "slayer", "farming", "self-hosted", "timers"},
-	enabledByDefault = false
+	tags = {"group ironman", "gim", "bank", "slayer", "farming", "self-hosted", "timers"}
 )
 public class GimSyncPlugin extends Plugin
 {
