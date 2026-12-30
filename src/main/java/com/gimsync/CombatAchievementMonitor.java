@@ -22,7 +22,7 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.Subscribe;
 
 /**
- * Monitors the player's completed combat achievements and syncs them to the Mystix API.
+ * Monitors the player's completed combat achievements and syncs them to the sync server.
  *
  * <p>Combat achievement completion is stored in a fixed set of VarPlayers (the same source
  * WikiSync reads), each a 32-bit field. A task is completed iff its bit is set, where

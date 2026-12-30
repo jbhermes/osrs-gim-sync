@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import java.util.List;
 
 /**
- * Payload for bulk-syncing loot data to the Mystix API.
+ * Payload for bulk-syncing loot data to the sync server.
  * Matches the format expected by POST /api/runelite/loot/
  */
 public class LootSyncPayload

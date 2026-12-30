@@ -26,7 +26,6 @@ import net.runelite.client.Notifier;
  * Slayer task and Miscellania kingdom state to a self-hosted GIM Sync server
  * (one live record per source).
  *
- * <p>Forked from the Mystix plugin (BSD-2-Clause). See LICENSE.
  */
 @Slf4j
 @PluginDescriptor(

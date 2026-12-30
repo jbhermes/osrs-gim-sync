@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import java.util.Map;
 
 /**
- * Payload for syncing quest states to the Mystix API.
+ * Payload for syncing quest states to the sync server.
  * Matches the format expected by POST /api/runelite/quests/
  *
  * Mirrors the WikiSync quests shape so the backend reuses the existing

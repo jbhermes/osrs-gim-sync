@@ -23,7 +23,7 @@ import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.eventbus.Subscribe;
 
 /**
- * Monitors the player's boss kill counts and syncs them to the Mystix API.
+ * Monitors the player's boss kill counts and syncs them to the sync server.
  *
  * <p>Reads RuneLite's persisted {@code killcount} RSProfile config — the store the
  * in-game {@code !kc} command reads, which RuneLite populates from the game's own

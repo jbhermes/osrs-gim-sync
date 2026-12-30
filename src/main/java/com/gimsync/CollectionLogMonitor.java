@@ -26,7 +26,7 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.Subscribe;
 
 /**
- * Monitors the player's Collection Log and syncs obtained items to the Mystix API.
+ * Monitors the player's Collection Log and syncs obtained items to the sync server.
  *
  * <p>Since the 2023 collection log rework, obtained items are only materialised
  * when the collection log draws them: there is no clean login-time read, and browsing

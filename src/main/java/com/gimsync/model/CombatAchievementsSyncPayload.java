@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import java.util.List;
 
 /**
- * Payload for syncing completed combat achievements to the Mystix API.
+ * Payload for syncing completed combat achievements to the sync server.
  * Matches the format expected by POST /api/runelite/combat-achievements/
  *
  * Mirrors the WikiSync combat achievements shape so the backend reuses the

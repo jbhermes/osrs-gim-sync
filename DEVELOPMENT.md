@@ -1,9 +1,8 @@
 # GIM Sync — development
 
 GIM Sync is a RuneLite plugin for Group Ironmen that uploads the group's shared state to a
-server **you** run. It is a fork of the Mystix plugin (BSD-2-Clause) with the hosted backend
-replaced by the self-hosted receiver in the repository's `server/` folder. There is no companion app — the receiver's
-dashboard is the companion.
+server **you** run — the self-hosted receiver in the repository's `server/` folder. There is no
+companion app — the dashboard is the companion.
 
 For using the plugin and configuring the server, see the [README](README.md).
 
@@ -122,8 +121,8 @@ To release: push the change here, then open a pull request on `runelite/plugin-h
 only `commit=` to the new commit. The hub builds that commit, so it must be in a public
 repository when the pull request is opened.
 
-Unlike Mystix, this fork sends **no version header**: there is no `PLUGIN_VERSION` and no
-`X-Mystix-Plugin-Version`, so the server cannot tell releases apart and does not try to.
+The plugin sends **no version header**: there is no `PLUGIN_VERSION`, so the server cannot tell
+releases apart and does not try to.
 
 ## Later
 

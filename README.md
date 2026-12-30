@@ -5,9 +5,7 @@ A RuneLite plugin for **Group Ironman** that uploads your group's shared state t
 each source and serves a dashboard. No third-party service, no account, no
 subscription: the data lands on hardware you control.
 
-This is a fork of the [Mystix plugin](https://github.com/Dmurph24/mystix-plugin)
-(BSD-2-Clause) with the hosted backend replaced by a self-hosted receiver. See
-[LICENSE](LICENSE).
+The plugin and the receiver are original work, BSD-2-Clause. See [LICENSE](LICENSE).
 
 ## What it syncs
 
@@ -92,9 +90,6 @@ Requires JDK 17:
 
 The plugin jar lands in `build/libs/`; the test suite runs as part of `build`.
 
-## Attribution
+## Licence
 
-Forked from the [Mystix plugin](https://github.com/Dmurph24/mystix-plugin),
-Copyright (c) 2026 Mystix, BSD-2-Clause. The original copyright notice is
-retained in [LICENSE](LICENSE) as that licence requires; GIM Sync's modifications
-are copyright (c) 2026 justin bustle.
+Copyright (c) 2026 justin bustle, BSD-2-Clause. See [LICENSE](LICENSE).

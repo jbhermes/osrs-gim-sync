@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Payload for syncing collection log data to the Mystix API.
+ * Payload for syncing collection log data to the sync server.
  * Matches the format expected by POST /api/runelite/collection-log/
  *
  * Mirrors the WikiSync collection log shape so the backend reuses the existing

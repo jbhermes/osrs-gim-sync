@@ -4,7 +4,7 @@ import com.google.gson.Gson;
 import java.util.Map;
 
 /**
- * Payload for syncing per-boss kill counts to the Mystix API.
+ * Payload for syncing per-boss kill counts to the sync server.
  * Matches the format expected by POST /api/runelite/kill-counts/
  *
  * ``kill_counts`` is a {bossName: killCount} map read from RuneLite's persisted

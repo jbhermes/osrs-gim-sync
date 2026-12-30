@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Payload for a real-time single loot drop to the Mystix API.
+ * Payload for a real-time single loot drop to the sync server.
  * Matches the format expected by POST /api/runelite/loot/drop/
  */
 public class LootDropPayload

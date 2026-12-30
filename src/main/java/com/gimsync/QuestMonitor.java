@@ -34,7 +34,7 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.eventbus.Subscribe;
 
 /**
- * Monitors the player's quest progress and syncs it to the Mystix API.
+ * Monitors the player's quest progress and syncs it to the sync server.
  *
  * <p>Reads every quest's state via RuneLite's {@link Quest} enum + {@link QuestState}
  * (the same source WikiSync uses) and pushes a {questName: status} map where status is
